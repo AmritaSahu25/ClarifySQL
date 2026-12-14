@@ -4,6 +4,8 @@ from fastapi import FastAPI, HTTPException, status
 from pydantic import ValidationError
 
 from app.db.connection import get_connection
+from app.query_routes import router as query_router
+from app.services.query_sessions import QuerySessions
 
 
 app = FastAPI(
@@ -11,6 +13,11 @@ app = FastAPI(
     description="Text-to-SQL with a Clarification Engine",
     version="0.1.0",
 )
+
+
+app.state.query_sessions = QuerySessions()
+app.state.candidate_factory = None
+app.include_router(query_router)
 
 
 @app.get("/", tags=["General"])

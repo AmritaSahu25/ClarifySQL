@@ -1,0 +1,353 @@
+{
+  "schema_version": "1.0",
+  "schema": "public",
+  "tables": {
+    "customers": {
+      "columns": [
+        {
+          "name": "customer_id",
+          "type": "bigint",
+          "nullable": false,
+          "identity": true
+        },
+        {
+          "name": "full_name",
+          "type": "character varying(150)",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "email",
+          "type": "character varying(254)",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "city",
+          "type": "character varying(100)",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "state",
+          "type": "character varying(100)",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "identity": false
+        }
+      ],
+      "primary_key": [
+        "customer_id"
+      ],
+      "unique_keys": [
+        [
+          "email"
+        ]
+      ],
+      "foreign_keys": []
+    },
+    "categories": {
+      "columns": [
+        {
+          "name": "category_id",
+          "type": "bigint",
+          "nullable": false,
+          "identity": true
+        },
+        {
+          "name": "category_name",
+          "type": "character varying(100)",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "nullable": true,
+          "identity": false
+        }
+      ],
+      "primary_key": [
+        "category_id"
+      ],
+      "unique_keys": [
+        [
+          "category_name"
+        ]
+      ],
+      "foreign_keys": []
+    },
+    "products": {
+      "columns": [
+        {
+          "name": "product_id",
+          "type": "bigint",
+          "nullable": false,
+          "identity": true
+        },
+        {
+          "name": "category_id",
+          "type": "bigint",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "product_name",
+          "type": "character varying(200)",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "sku",
+          "type": "character varying(64)",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "unit_price",
+          "type": "numeric(12,2)",
+          "nullable": false,
+          "identity": false,
+          "precision": 12,
+          "scale": 2
+        },
+        {
+          "name": "is_active",
+          "type": "boolean",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "identity": false
+        }
+      ],
+      "primary_key": [
+        "product_id"
+      ],
+      "unique_keys": [
+        [
+          "sku"
+        ]
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "category_id"
+          ],
+          "references_table": "categories",
+          "references_columns": [
+            "category_id"
+          ],
+          "relationship": "many-to-one"
+        }
+      ]
+    },
+    "orders": {
+      "columns": [
+        {
+          "name": "order_id",
+          "type": "bigint",
+          "nullable": false,
+          "identity": true
+        },
+        {
+          "name": "customer_id",
+          "type": "bigint",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "order_date",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "status",
+          "type": "character varying(16)",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "total_amount",
+          "type": "numeric(12,2)",
+          "nullable": false,
+          "identity": false,
+          "precision": 12,
+          "scale": 2
+        },
+        {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "nullable": true,
+          "identity": false
+        },
+        {
+          "name": "cancelled_at",
+          "type": "timestamp with time zone",
+          "nullable": true,
+          "identity": false
+        }
+      ],
+      "primary_key": [
+        "order_id"
+      ],
+      "unique_keys": [],
+      "foreign_keys": [
+        {
+          "columns": [
+            "customer_id"
+          ],
+          "references_table": "customers",
+          "references_columns": [
+            "customer_id"
+          ],
+          "relationship": "many-to-one"
+        }
+      ]
+    },
+    "order_items": {
+      "columns": [
+        {
+          "name": "order_item_id",
+          "type": "bigint",
+          "nullable": false,
+          "identity": true
+        },
+        {
+          "name": "order_id",
+          "type": "bigint",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "product_id",
+          "type": "bigint",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "quantity",
+          "type": "integer",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "unit_price",
+          "type": "numeric(12,2)",
+          "nullable": false,
+          "identity": false,
+          "precision": 12,
+          "scale": 2
+        }
+      ],
+      "primary_key": [
+        "order_item_id"
+      ],
+      "unique_keys": [
+        [
+          "order_id",
+          "product_id"
+        ]
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "order_id"
+          ],
+          "references_table": "orders",
+          "references_columns": [
+            "order_id"
+          ],
+          "relationship": "many-to-one"
+        },
+        {
+          "columns": [
+            "product_id"
+          ],
+          "references_table": "products",
+          "references_columns": [
+            "product_id"
+          ],
+          "relationship": "many-to-one"
+        }
+      ]
+    },
+    "payments": {
+      "columns": [
+        {
+          "name": "payment_id",
+          "type": "bigint",
+          "nullable": false,
+          "identity": true
+        },
+        {
+          "name": "order_id",
+          "type": "bigint",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "transaction_reference",
+          "type": "character varying(100)",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "payment_method",
+          "type": "character varying(20)",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "status",
+          "type": "character varying(16)",
+          "nullable": false,
+          "identity": false
+        },
+        {
+          "name": "amount",
+          "type": "numeric(12,2)",
+          "nullable": false,
+          "identity": false,
+          "precision": 12,
+          "scale": 2
+        },
+        {
+          "name": "payment_date",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "identity": false
+        }
+      ],
+      "primary_key": [
+        "payment_id"
+      ],
+      "unique_keys": [
+        [
+          "transaction_reference"
+        ]
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "order_id"
+          ],
+          "references_table": "orders",
+          "references_columns": [
+            "order_id"
+          ],
+          "relationship": "many-to-one"
+        }
+      ]
+    }
+  }
+}

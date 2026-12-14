@@ -1,0 +1,12 @@
+Reporting calendar and currency
+Use INR and Asia/Kolkata. The evaluation clock is 2026-01-01 at local midnight. Use history before that cutoff and local calendar periods with inclusive starts and exclusive ends. Last month means the previous complete calendar month. Last quarter and last year likewise mean complete calendar periods. Last N days means the preceding N complete local days. Use the evaluation clock for relative dates.
+
+Business definitions
+Count placed orders by order_date across all statuses. Order statuses are pending, processing, completed and cancelled. Use cancelled_at for cancellations. Each payment is a full-order attempt with status pending, failed or successful. Count failed attempts by payment_date. For collections, sum successful captures by payment_date, including captures on processing orders.
+Recognize revenue by completed_at. A completed sale requires status completed, a completion timestamp and a successful payment equal to the order total. Count each qualifying order once. Revenue sums orders.total_amount. Average order value divides revenue by completed orders in the same period. Avoid multiplying order lines by payment attempts. Orders with equal totals still count separately.
+An active buyer has a completed purchase in the period. A repeat customer has at least two distinct completed orders in that period. Purchase frequency divides completed orders by distinct purchasing customers. Customer spend sums completed order totals. A customer with only cancellations has placed orders.
+Units sold sum completed line quantities. Product revenue uses quantity times the purchase-time order_items.unit_price. Attribute category revenue to the current product category. Product order count counts distinct completed orders containing the product. Include products with zero completed sales when asked for unsold products, regardless of catalog activity.
+Group by stable identifiers. Rank on unrounded values, use dense rank for ties and ascending ID for stable display. For exactly N results break cutoff ties by ID. For top N ranks include ties. Empty sums and counts yield zero. Averages and ratios with zero denominators yield null. Display monetary averages to two decimal places and population purchase frequency to four. Profit and margin require unavailable cost data. Refunds, taxes, discounts, shipping and foreign exchange are outside this schema.
+
+Approved schema v1.0
+{schema_context}
