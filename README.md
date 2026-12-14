@@ -74,4 +74,4 @@ Expect 244 passed, 59 skipped and one deselected for the Phase 9 suite. Compare 
 | PostgreSQL 19 | [Optional health setup](docs/LOCAL_DATABASE.md), [schema and ER diagram](docs/DATABASE_SCHEMA.md), [dictionary](docs/DATA_DICTIONARY.md), [setup and extraction](docs/DATABASE_SETUP.md), [20 reference reports](docs/REFERENCE_QUERIES.md) |
 | Verification | [Tests](tests), [roadmap](docs/ROADMAP.md), [release checklist](docs/RELEASE.md) |
 
-Keep the demo on loopback. There is no user authentication. Pending sessions live in one process and expire after 15 minutes. A restart clears them. Private settings belong outside Git.
+For a local rehearsal run `.\.venv\Scripts\python.exe -B -m scripts.serve_demo` with ports 8001 and 8501 free. See the [Render setup](docs/RELEASE.md#3-synthetic-demo-on-render). Keep the fixture API on loopback. There is no user authentication. Pending sessions live in one process and expire after 15 minutes. A restart clears them. Private settings belong outside Git.

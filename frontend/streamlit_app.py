@@ -91,7 +91,7 @@ def collect_reply(api: QueryAPI, pending: PendingResponse) -> None:
 def show_demo_tables(api: QueryAPI) -> None:
     st.divider()
     st.subheader("Sample results")
-    st.caption("Synthetic fixtures served by the demo API.")
+    st.caption("Synthetic examples independent of your question. No SQL was run.")
     sample = st.radio("Sample rows", ["populated", "empty"], format_func=str.capitalize, horizontal=True)
     try:
         table = api.sample(sample)
@@ -112,6 +112,12 @@ def main() -> None:
     api = QueryAPI(demo=demo)
     st.title("ClarifySQL")
     st.caption("Ask a question about e-commerce metrics." if not demo else "Offline demo with synthetic fixtures.")
+    if demo:
+        st.markdown(
+            'Try "Top products last month" to choose a metric, "Orders placed" '
+            'to inspect a fixed SQL example, or "Revenue by month" to see a rejection. '
+            'Use synthetic questions only. No live AI or database queries.'
+        )
     result = st.session_state.get("result")
     pending = result if isinstance(result, PendingResponse) else None
     if result is not None or st.session_state.get("question"):

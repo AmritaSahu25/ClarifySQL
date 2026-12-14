@@ -35,12 +35,10 @@ After an approved commit, check out that exact revision into an empty directory.
 
 Keep a record of the revision, commands, outcomes and limitations. A source copy tested with an existing interpreter cannot establish that a fresh dependency installation works.
 
-## 3. Decide how to host
+## 3. Synthetic demo on Render
 
-The current [client](../frontend/api.py) calls loopback from the Streamlit process. The stock API uses port 8000 and the fixture API uses 8001. Separate hosts or isolated containers would break this connection. Use the local demo until a hosting target and access controls are approved.
+[render.yaml](../render.yaml) describes one free Python web service. Use Python 3.14.4, build with `python -m pip install -r requirements-frontend.txt` and start with `python -B -m scripts.serve_demo`. For manual setup set `PYTHON_VERSION` to `3.14.4`, turn automatic deployment off and set the health check to `/_stcore/health`. Supply no Gemini or database credentials.
 
-For an approved private rehearsal, keep Streamlit and one API worker in the same network namespace. Use the [fixture commands](STREAMLIT.md#fixture-review) with one worker and no database or provider credentials. Keep the API private. The stock server has a liveness route. For the fixture server use `GET /demo/tables/empty` and expect an empty `product_units` array. Check the UI separately on port 8501.
+The [launcher](../scripts/serve_demo.py) starts a single fixture API on 127.0.0.1:8001, waits for the empty table endpoint and starts Streamlit on Render's assigned port. Only Streamlit faces visitors. The API and UI must share loopback. Run the same module locally with the virtual environment for a loopback rehearsal on port 8501. Stop with Ctrl+C.
 
-Before exposing any service, review authentication, TLS, request limits, session privacy, log redaction, monitoring and rollback with the chosen host. Multiple API workers need a shared session design or reliable routing to the owning worker. Restarting loses all pending exchanges.
-
-Deployment requires explicit approval. Repeat the smoke checks above on the approved target. If checks fail, withdraw access, stop the new processes and restore the previous approved build if available. Start a new question after restart. Do not enable live generation or SQL execution as a fallback.
+Use only synthetic questions. This public demo has no authentication and no persistent user storage. Pending sessions expire after 15 minutes or disappear on restart. Free hosting can sleep during inactivity. Repeat the [fixture walkthrough](STREAMLIT.md#fixture-review) after deployment and verify that rejection clears previous SQL. If checks fail, suspend the service or restore a previously verified revision. Never enable live generation or SQL execution as a fallback.
