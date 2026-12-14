@@ -4,6 +4,12 @@
 
 Version 0.1.0 | [Roadmap](docs/ROADMAP.md) | [Architecture](docs/ARCHITECTURE.md) | [Benchmark](docs/BENCHMARK.md) | [Release checklist](docs/RELEASE.md)
 
+## [Try the live demo](https://clarifysql-sa2g.onrender.com/)
+
+Ask **Top products last month**, then choose **Units sold**. Try **Orders placed** to inspect a fixed SQL example or **Revenue by month** to see a policy rejection.
+
+Use synthetic questions only. The demo uses fixed candidates and independent sample rows. It makes no live AI calls and executes no SQL. The free Render instance may take about a minute to wake after inactivity.
+
 ## Quick start
 
 Use Windows PowerShell from the project root with Python 3.14.4. The offline walkthrough needs no PostgreSQL service, private environment file or Gemini key. The frontend requirements include [the backend pins](requirements.txt). Package installation may require network access.
