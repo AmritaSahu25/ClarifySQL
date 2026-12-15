@@ -10,7 +10,11 @@ flowchart TD
     API --> A[Analyze intent]
     A -->|Ambiguous| P[Pending session]
     P -->|Prompt and matching reply| API
-    A -->|Unsupported| U[Explain limitation]
+    A -->|Unsupported or disabled fallback| U[Explain limitation]
+    A -->|Unrecognized and enabled| F[Gemini intent proposal]
+    F --> R[Check scope and apply local rules]
+    R -->|Unsupported| U
+    R -->|Clarify and confirm| P
     A -->|Clear or resolved| C{Provider supplied?}
     C -->|Stock server| I[Return intent]
     C -->|Fixture demo| G[Fixed candidate]
@@ -19,7 +23,9 @@ flowchart TD
     UI -->|Demo only| T[Independent synthetic table endpoint]
 ```
 
-The [analyzer](../app/services/intent_analyzer.py) applies a bounded grammar and the [glossary](BUSINESS_GLOSSARY.md). A ranking can lack a metric while already specifying a time window, category and limit. The [dialogue](../app/services/clarification.py) merges an offered metric into that scope. Three invalid answers end the exchange. Stale prompt IDs do not consume a turn.
+The [analyzer](../app/services/intent_analyzer.py) applies a bounded grammar and the [glossary](BUSINESS_GLOSSARY.md). A ranking can lack a metric while already specifying a time window, category and limit. The [dialogue](../app/services/clarification.py) asks only for unresolved fields. Customer rankings can require a metric, period and limit. Trends can require a metric, period and day, week or month grouping. These workflows ask for a missing period and offer all history explicitly. Existing product rankings retain the glossary defaults of full history and no limit. A valid response updates one field and advances the same session. Three invalid answers on one field end the exchange. Stale prompt IDs do not consume a turn.
+
+The [optional interpretation flow](LLM_INTEGRATION.md#phase-43-intent-extraction) requires explicit review of model proposals. It shares the session lifecycle and never sends follow-up replies to the intent extractor.
 
 The [stock app](../app/main.py) has no candidate factory. The [demo](../frontend/demo_api.py) supplies a fixed generator, including a multi-statement rejection example. Neither route executes candidates. A demo table request selects populated or empty rows independently of question state.
 
@@ -68,9 +74,21 @@ The design allows payment retries and one capture per order. It recognizes reven
 
 ## Execution boundary
 
-The [policy](../app/services/sql_validation.py) allows a limited SELECT subset over approved tables and columns. It rejects unsupported syntax, including subqueries and window functions. String literals become bound parameters. Passing validation says nothing about whether a query answers the question.
+The [policy](../app/services/sql_validation.py) allows a limited SELECT subset over approved tables and columns. Phase 5.1 accepts all [20 reference reports](REFERENCE_QUERIES.md) in offline validation. SQLGlot parses the query and the validator checks the allowed syntax and names before rendering PostgreSQL. String values become bound parameters. The date granularity is a fixed token chosen from day, week, month or year.
 
-The separate [executor](../app/services/sql_executor.py) was verified with reviewed fixtures. It checks role and privileges, enforces read-only transactions, limits statement time to two seconds and returns at most 100 rows. Result bytes are uncapped. See [executor tests](../tests/test_sql_executor.py). Generated SQL remains unexecuted.
+Each SELECT has its own table aliases. A correlated `EXISTS (SELECT 1 ...)` can reference a qualified outer column, with at most two levels of nested queries. A top-level WITH can define up to two nonrecursive common table expressions. Each exposes uniquely named outputs only after its sources pass validation. A later expression can reference an earlier one. The validator accepts the SQLGlot negate flag on IS only for null checks. Only physical tables enter the executor's relation checks. A scalar subquery is limited to an ungrouped average in a comparison.
+
+The policy also supports `BETWEEN`, checked `JOIN USING` keys, paired column comparisons, fixed `"C"` sorting, ordered `DENSE_RANK` without partitioning, rounding to zero through four places, date, decimal and timestamptz casts, and `Asia/Kolkata` time conversion. Unsupported forms such as arbitrary functions, recursive queries and derived tables are rejected. This limits the range of valid SQL a model can use and keeps the review surface small.
+
+The [offline tests](../tests/test_sql_validation.py) compare the parsed reports after parameter restoration and row limiting. They account for SQLGlot adding a decimal cast to the rounded averages in Q07 and Q20. Passing validation says nothing about whether a query answers the question.
+
+The separate [executor](../app/services/sql_executor.py) was verified with reviewed fixtures. It checks role and privileges, enforces read-only transactions, limits statement time to two seconds and returns at most 100 rows by default. The isolated [revised benchmark](BENCHMARK.md#phase-57-revised-benchmark) can explicitly request a 200-row cap. Phase 5.2 uses a server-side cursor fetching eight rows at a time. One extra row signals truncation at either limit. A 256 KiB budget covers compact UTF-8 JSON for `[columns, rows]` with dates and decimals measured as strings. Oversize results raise `result_too_large` and discard partial rows. One batch can exceed the budget in memory before checking. Smaller batches add round trips. The two-second timeout applies per statement, including each fetch, with a five-second transaction timeout. Phase 5.3 verified the cursor path against [reviewed reports](REFERENCE_QUERIES.md) on isolated PostgreSQL 19. See [executor tests](../tests/test_sql_executor.py). Only the isolated pilots ran generated SQL.
+
+### Isolated candidate evaluation
+
+Phase 5.4 adds `evaluate_candidate` in the executor. An internal caller supplies a baseline or assisted generation result and explicit test credentials. Unsupported responses return `None`. The evaluator validates the statement before connecting and checks the local server address and `clarifysql_test` database before the shared role and table checks. A successful call returns a separate `QueryResult`. Generation metadata describes the earlier generation step only.
+
+The caller must provision and verify the synthetic snapshot independently. Database identity alone cannot establish data provenance. Phase 5.5 verified both metadata variants with the same 20 reviewed reports on empty and seeded PostgreSQL 19. The tests bypass model generation. The API, demo and benchmark do not invoke it. See the [isolated Gemini pilot](BENCHMARK.md#phase-59-live-pilot) for preliminary results.
 
 ## Evaluation
 

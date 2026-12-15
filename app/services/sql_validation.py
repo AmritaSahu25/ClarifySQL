@@ -24,8 +24,9 @@ class RejectionReason(StrEnum):
 class SQLValidationError(ValueError):
     """Report a stable reason without including the submitted query."""
 
-    def __init__(self, reason: RejectionReason):
+    def __init__(self, reason: RejectionReason, *, node_type: str | None = None):
         self.reason = reason
+        self.node_type = node_type
         super().__init__(reason.value)
 
 
@@ -39,9 +40,25 @@ class ValidatedQuery:
 
 
 _NODE_ARGS = {
-    exp.Select: {"expressions", "from_", "joins", "where", "group", "having", "order", "limit", "distinct"},
+    exp.Select: {"expressions", "from_", "joins", "where", "group", "having", "order", "limit", "distinct", "with_"},
+    exp.With: {"expressions"},
+    exp.Is: {"this", "expression", "negate"},
+    exp.CTE: {"this", "alias"},
+    exp.Exists: {"this"},
+    exp.Subquery: {"this"},
+    exp.Between: {"this", "low", "high"},
+    exp.Tuple: {"expressions"},
+    exp.Collate: {"this", "expression"},
+    exp.Round: {"this", "decimals"},
+    exp.Cast: {"this", "to"},
+    exp.DataType: {"this"},
+    exp.TimestampTrunc: {"this", "unit"},
+    exp.Var: {"this"},
+    exp.AtTimeZone: {"this", "zone"},
+    exp.Window: {"this", "order", "over"},
+    exp.DenseRank: set(),
     exp.From: {"this"},
-    exp.Join: {"this", "on", "side", "kind"},
+    exp.Join: {"this", "on", "using", "side", "kind"},
     exp.Table: {"this", "db", "alias"},
     exp.TableAlias: {"this"},
     exp.Column: {"this", "table"},
@@ -68,7 +85,7 @@ _NODE_ARGS = {
     exp.Max: {"this"},
     exp.Coalesce: {"this", "expressions"},
 }
-for _binary in (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.And, exp.Or, exp.Is,
+for _binary in (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.And, exp.Or,
                 exp.Add, exp.Sub, exp.Mul):
     _NODE_ARGS[_binary] = {"this", "expression"}
 
@@ -79,50 +96,150 @@ _MAX_NODES = 512
 
 def _nodes(tree: exp.Select) -> None:
     for index, node in enumerate(tree.walk()):
-        allowed = _NODE_ARGS.get(type(node))
-        active_args = {name for name, value in node.args.items() if value not in (None, False, [])}
-        if allowed is None and isinstance(node, exp.Func):
-            raise SQLValidationError(RejectionReason.DISALLOWED_FUNCTION)
-        if index >= _MAX_NODES or allowed is None or not active_args <= allowed:
-            raise SQLValidationError(RejectionReason.UNSUPPORTED_SYNTAX)
-        if isinstance(node, exp.Identifier) and not _IDENTIFIER.fullmatch(node.name):
-            raise SQLValidationError(RejectionReason.UNSUPPORTED_SYNTAX)
-        if isinstance(node, exp.Star) and not isinstance(node.parent, exp.Count):
-            raise SQLValidationError(RejectionReason.DISALLOWED_COLUMN)
-        if isinstance(node, exp.Join):
-            if node.side not in ("", "LEFT") or node.kind not in ("", "INNER", "OUTER") or not node.args.get("on"):
-                raise SQLValidationError(RejectionReason.UNSUPPORTED_SYNTAX)
-        if isinstance(node, exp.Limit):
-            value = node.expression
-            if not isinstance(value, exp.Literal) or not value.is_int or not re.fullmatch(r"[0-9]{1,5}", value.this) or int(value.this) > 10_000:
-                raise SQLValidationError(RejectionReason.UNSUPPORTED_SYNTAX)
+        try:
+            _check_node(index, node)
+        except SQLValidationError as error:
+            # Record only a parser class, never the submitted text or identifiers.
+            error.node_type = type(node).__name__
+            raise
 
 
-def _validate_relations_and_columns(tree: exp.Select) -> None:
+def _check_node(index: int, node: exp.Expression) -> None:
+    _require(index < _MAX_NODES)
+    # The sole quoted identifier allowed is the fixed sorting collation.
+    if isinstance(node, exp.Identifier) and isinstance(node.parent, exp.Collate) and node.arg_key == "expression":
+        if node.name == "C" and node.quoted:
+            return
+        raise SQLValidationError(RejectionReason.UNSUPPORTED_SYNTAX)
+    allowed = _NODE_ARGS.get(type(node))
+    active_args = {name for name, value in node.args.items() if value not in (None, False, [])}
+    if allowed is None and isinstance(node, exp.Func):
+        raise SQLValidationError(RejectionReason.DISALLOWED_FUNCTION)
+    if allowed is None or not active_args <= allowed:
+        raise SQLValidationError(RejectionReason.UNSUPPORTED_SYNTAX)
+    if isinstance(node, exp.Identifier) and not _IDENTIFIER.fullmatch(node.name):
+        raise SQLValidationError(RejectionReason.UNSUPPORTED_SYNTAX)
+    if isinstance(node, exp.Star) and not isinstance(node.parent, exp.Count):
+        raise SQLValidationError(RejectionReason.DISALLOWED_COLUMN)
+    _check_reporting_node(node)
+    if isinstance(node, exp.Join):
+        _require(node.side in ("", "LEFT") and node.kind in ("", "INNER", "OUTER"))
+        _require(bool(node.args.get("on")) != bool(node.args.get("using")))
+    if isinstance(node, exp.Limit):
+        value = node.expression
+        if not isinstance(value, exp.Literal) or not value.is_int or not re.fullmatch(r"[0-9]{1,5}", value.this) or int(value.this) > 10_000:
+            raise SQLValidationError(RejectionReason.UNSUPPORTED_SYNTAX)
+
+
+def _require(condition: bool) -> None:
+    if not condition:
+        raise SQLValidationError(RejectionReason.UNSUPPORTED_SYNTAX)
+
+
+def _check_reporting_node(node: exp.Expression) -> None:
+    if isinstance(node, exp.Table):
+        _require(isinstance(node.parent, (exp.From, exp.Join)) and node.arg_key == "this")
+    elif isinstance(node, exp.Select) and node.parent is not None:
+        _require(isinstance(node.parent, (exp.Exists, exp.CTE, exp.Subquery)) and node.arg_key == "this")
+    elif isinstance(node, exp.Is) and node.args.get("negate"):
+        _require(type(node.expression) is exp.Null)
+    elif isinstance(node, exp.With):
+        _require(node.parent.parent is None and 1 <= len(node.expressions) <= 2)
+    elif isinstance(node, exp.CTE):
+        _require(type(node.this) is exp.Select and bool(node.alias))
+    elif isinstance(node, exp.Exists):
+        _require(type(node.this) is exp.Select and node.this.expressions == [exp.Literal.number(1)])
+    elif isinstance(node, exp.Subquery):
+        _require(isinstance(node.parent, (exp.GT, exp.GTE, exp.LT, exp.LTE, exp.EQ, exp.NEQ)))
+        _require(type(node.this) is exp.Select and len(node.this.expressions) == 1)
+        _require(isinstance(node.this.expressions[0], exp.Avg) and not node.this.args.get("group"))
+    elif isinstance(node, exp.Tuple):
+        _require(isinstance(node.parent, (exp.LT, exp.GT)) and len(node.expressions) == 2)
+        _require(all(isinstance(item, exp.Column) for item in node.expressions))
+        _require(all(isinstance(item, exp.Tuple) for item in (node.parent.this, node.parent.expression)))
+    elif isinstance(node, exp.Collate):
+        _require(isinstance(node.parent, exp.Ordered) and isinstance(node.expression, exp.Identifier))
+    elif isinstance(node, exp.Round):
+        scale = node.args.get("decimals")
+        _require(isinstance(scale, exp.Literal) and scale.is_int and scale.this in {"0", "1", "2", "3", "4"})
+    elif isinstance(node, exp.DataType):
+        _require(isinstance(node.parent, exp.Cast))
+        _require(node.this in (exp.DataType.Type.DATE, exp.DataType.Type.DECIMAL, exp.DataType.Type.TIMESTAMPTZ))
+    elif isinstance(node, exp.TimestampTrunc):
+        _require(isinstance(node.args.get("unit"), exp.Var))
+    elif isinstance(node, exp.Var):
+        _require(isinstance(node.parent, exp.TimestampTrunc) and node.name in {"DAY", "WEEK", "MONTH", "YEAR"})
+    elif isinstance(node, exp.AtTimeZone):
+        _require(node.args.get("zone") == exp.Literal.string("Asia/Kolkata"))
+    elif isinstance(node, exp.Window):
+        _require(type(node.this) is exp.DenseRank and bool(node.args.get("order")) and node.args.get("over") == "OVER")
+    elif isinstance(node, exp.DenseRank):
+        _require(isinstance(node.parent, exp.Window))
+
+
+def _validate_relations_and_columns(tree: exp.Select) -> tuple[str, ...]:
     tables = load_schema_metadata()["tables"]
-    sources: dict[str, set[str]] = {}
-    for relation in tree.find_all(exp.Table):
-        alias = relation.alias_or_name
-        if relation.db != "public" or relation.name not in tables or alias in sources:
-            raise SQLValidationError(RejectionReason.DISALLOWED_RELATION)
-        sources[alias] = {column["name"] for column in tables[relation.name]["columns"]}
-    if not sources:
-        raise SQLValidationError(RejectionReason.DISALLOWED_RELATION)
+    relations: set[str] = set()
+    ctes: dict[str, set[str]] = {}
 
-    output_aliases = {projection.alias for projection in tree.expressions if isinstance(projection, exp.Alias)}
-    for column in tree.find_all(exp.Column):
-        if column.table:
-            present = column.name in sources.get(column.table, set())
-        else:
-            matches = sum(column.name in names for names in sources.values())
-            direct_order_alias = (
-                isinstance(column.parent, exp.Ordered)
-                and isinstance(column.parent.parent, exp.Order)
-                and column.name in output_aliases
-            )
-            present = matches == 1 or direct_order_alias
-        if not present:
+    def check_scope(query: exp.Select, outer: dict[str, set[str]], depth: int) -> None:
+        _require(depth <= 2)
+        source = query.args.get("from_")
+        if not source:
+            raise SQLValidationError(RejectionReason.DISALLOWED_RELATION)
+        sources: dict[str, set[str]] = {}
+        for item in [source, *query.args.get("joins", [])]:
+            relation = item.this
+            _require(type(relation) is exp.Table and type(relation.this) is exp.Identifier)
+            alias = relation.alias_or_name
+            if alias in sources or alias in outer:
+                raise SQLValidationError(RejectionReason.DISALLOWED_RELATION)
+            if relation.db == "public" and relation.name in tables:
+                relations.add(relation.name)
+                names = {column["name"] for column in tables[relation.name]["columns"]}
+            elif not relation.db and relation.name in ctes:
+                names = ctes[relation.name]
+            else:
+                raise SQLValidationError(RejectionReason.DISALLOWED_RELATION)
+            using = item.args.get("using") or []
+            if len({key.name for key in using}) != len(using):
+                raise SQLValidationError(RejectionReason.DISALLOWED_COLUMN)
+            for key in using:
+                if key.name not in names or sum(key.name in cols for cols in sources.values()) != 1:
+                    raise SQLValidationError(RejectionReason.DISALLOWED_COLUMN)
+            sources[alias] = names
+
+        aliases = {p.alias for p in query.expressions if isinstance(p, exp.Alias)}
+        visible = outer | sources
+        # Descend into each child SELECT separately. Outer references must be qualified.
+        for node in query.walk(prune=lambda n: isinstance(n, (exp.With, exp.Exists, exp.Subquery))):
+            if isinstance(node, (exp.Exists, exp.Subquery)):
+                check_scope(node.this, visible if isinstance(node, exp.Exists) else {}, depth + 1)
+            elif isinstance(node, exp.Column):
+                if node.table:
+                    present = node.name in visible.get(node.table, set())
+                else:
+                    matches = sum(node.name in names for names in sources.values())
+                    direct_alias = isinstance(node.parent, exp.Group) or (
+                        isinstance(node.parent, exp.Ordered) and node.parent.parent.parent is query
+                    )
+                    present = matches == 1 or (direct_alias and node.name in aliases)
+                if not present:
+                    raise SQLValidationError(RejectionReason.DISALLOWED_COLUMN)
+
+    # Register each output only after validating its source. Self and forward
+    # references therefore cannot resolve as local tables.
+    clause = tree.args.get("with_")
+    for cte in clause.expressions if clause else ():
+        if cte.alias in ctes:
+            raise SQLValidationError(RejectionReason.DISALLOWED_RELATION)
+        check_scope(cte.this, {}, 0)
+        outputs = {p.alias or (p.name if type(p) is exp.Column else "") for p in cte.this.expressions}
+        if "" in outputs or len(outputs) != len(cte.this.expressions):
             raise SQLValidationError(RejectionReason.DISALLOWED_COLUMN)
+        ctes[cte.alias] = outputs
+    check_scope(tree, {}, 0)
+    return tuple(sorted(relations))
 
 
 def validate_sql(sql: str, *, row_limit: int | None = None) -> ValidatedQuery:
@@ -134,7 +251,7 @@ def validate_sql(sql: str, *, row_limit: int | None = None) -> ValidatedQuery:
         tokens = tokenize(sql, read="postgres")
         if not tokens:
             raise SQLValidationError(RejectionReason.INVALID_SQL)
-        if tokens[0].token_type is not TokenType.SELECT:
+        if tokens[0].token_type not in (TokenType.SELECT, TokenType.WITH):
             raise SQLValidationError(RejectionReason.UNSUPPORTED_SYNTAX)
         statements = parse(sql, read="postgres", error_level=ErrorLevel.RAISE, error_message_context=0)
         if len(statements) != 1:
@@ -143,8 +260,7 @@ def validate_sql(sql: str, *, row_limit: int | None = None) -> ValidatedQuery:
         if type(tree) is not exp.Select:
             raise SQLValidationError(RejectionReason.UNSUPPORTED_SYNTAX)
         _nodes(tree)
-        _validate_relations_and_columns(tree)
-        relations = tuple(sorted({table.name for table in tree.find_all(exp.Table)}))
+        relations = _validate_relations_and_columns(tree)
         if row_limit is not None:
             if type(row_limit) is not int or not 1 <= row_limit <= 10_000:
                 raise ValueError("Invalid policy row limit.")

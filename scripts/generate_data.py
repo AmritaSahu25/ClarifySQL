@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 
 from faker import Faker
 
+from app.db.catalog import CATALOG
+
 SEED = 42
 IST = ZoneInfo("Asia/Kolkata")
 START = datetime(2024, 1, 1, tzinfo=IST)
@@ -16,24 +18,6 @@ COUNTS = dict(customers=500, categories=15, products=200, orders=5000,
               order_items=12000, payments=5000)
 Dataset = dict[str, list[tuple]]
 
-# Category, product families, representative price in rupees.
-CATALOG = [
-    ("Electronics", ("Earbuds", "Speaker", "Smartwatch"), 2499),
-    ("Computers", ("Laptop", "Notebook PC", "Workstation"), 54999),
-    ("Mobile accessories", ("USB Cable", "Phone Stand", "Case"), 249),
-    ("Clothing", ("Shirt", "Kurta", "Jacket"), 999),
-    ("Footwear", ("Sneakers", "Sandals", "Loafers"), 1499),
-    ("Home and kitchen", ("Kettle", "Saucepan", "Blender"), 1799),
-    ("Books", ("Atlas", "Cookbook", "Travel Guide"), 399),
-    ("Beauty", ("Cleanser", "Shampoo", "Serum"), 499),
-    ("Sports", ("Yoga Mat", "Cricket Bat", "Dumbbell"), 1199),
-    ("Furniture", ("Desk", "Chair", "Bookshelf"), 6999),
-    ("Office supplies", ("Pen Set", "Planner", "Folder"), 199),
-    ("Toys", ("Puzzle", "Blocks", "Board Game"), 799),
-    ("Grocery", ("Tea", "Coffee", "Cashews"), 349),
-    ("Wellness", ("Heat Pack", "Massager", "Foam Roller"), 899),
-    ("Travel", ("Backpack", "Suitcase", "Duffel"), 2999),
-]
 PLACES = [("Mumbai", "Maharashtra"), ("Pune", "Maharashtra"), ("Delhi", "Delhi"),
           ("Kolkata", "West Bengal"), ("Bengaluru", "Karnataka"), ("Chennai", "Tamil Nadu"),
           ("Hyderabad", "Telangana"), ("Jaipur", "Rajasthan"), ("Ahmedabad", "Gujarat")]

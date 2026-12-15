@@ -31,7 +31,7 @@ def test_cli_pipeline(provider, capsys, status, sql):
     result = json.loads(capsys.readouterr().out)
     assert result["response"] == provider.generate.return_value.model_dump(mode="json")
     assert result["metadata"] == dict(provider="mock", model="test", schema_version="1.0",
-                                      prompt_version="1.0", execution_status="not_executed")
+                                      prompt_version="2.1", execution_status="not_executed")
 
 
 def test_bad_question(provider):

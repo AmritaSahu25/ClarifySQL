@@ -111,3 +111,86 @@ def test_malformed_reply_fails_contract_validation():
     assert isinstance(pending, PendingClarification)
     with pytest.raises(ValidationError):
         _reply(pending, "a" * 201)
+
+
+@pytest.mark.parametrize(("question", "steps", "metric", "dimension", "start", "limit"), [
+    ("Show me the top customers", [("metric", "Total spending"), ("period", "Last year"),
+                                   ("limit", "Top 10")], "customer_spend", "customer", "2025-01-01", 10),
+    ("Top 7 customers by completed orders last quarter", [],
+     "completed_orders", "customer", "2025-10-01", 7),
+    ("Top customers by revenue last month", [("limit", "All customers")],
+     "customer_spend", "customer", "2025-12-01", None),
+    ("Rank the top 5 customers last month", [("metric", "completed_orders")],
+     "completed_orders", "customer", "2025-12-01", 5),
+    ("Top 12 customers by total spending", [("period", "All available history")],
+     "customer_spend", "customer", "2024-01-01", 12),
+    ("Show sales trends", [("metric", "Units sold"), ("period", "Last 30 days"),
+                           ("grouping", "Daily")], "units_sold", "day", "2025-12-02", None),
+    ("Revenue trends last year", [("grouping", "Weekly")], "revenue", "week", "2025-01-01", None),
+    ("Weekly revenue trends last quarter", [], "revenue", "week", "2025-10-01", None),
+    ("Monthly sales trends last year", [("metric", "Revenue")], "revenue", "month", "2025-01-01", None),
+    ("Recent sales", [("metric", "Completed orders"), ("period", "Last month")],
+     "completed_orders", None, "2025-12-01", None),
+])
+def test_only_missing_fields_are_requested(question, steps, metric, dimension, start, limit):
+    state = start_clarification(question)
+    seen = set()
+    for field, answer in steps:
+        assert isinstance(state, PendingClarification)
+        assert state.assessment.ambiguity.field == field
+        assert state.question.id not in seen
+        seen.add(state.question.id)
+        state = apply_reply(state, _reply(state, answer))
+    assert isinstance(state, ClearIntent)
+    assert state.intent.metric.value == metric
+    assert state.intent.dimension == dimension
+    assert state.intent.period.start.isoformat() == start
+    if dimension == "customer":
+        assert state.intent.ranking.limit == limit
+        assert state.intent.ranking.direction == "descending"
+    else:
+        assert state.intent.ranking is None
+
+
+def test_invalid_answers_are_counted_per_field_and_retain_scope():
+    first = start_clarification("Top customers")
+    assert isinstance(first, PendingClarification)
+    retry = apply_reply(first, _reply(first, "Last year"))
+    period = apply_reply(retry, _reply(retry, "customer_spend"))
+    assert period.turn == 1 and period.feedback is None
+    assert apply_reply(period, _reply(first, "completed_orders")) is period
+    limit = apply_reply(period, _reply(period, "last_year"))
+    for invalid in ("Last month", "Top 0", "all products"):
+        limit = apply_reply(limit, _reply(limit, invalid))
+    assert isinstance(limit, UnresolvedClarification)
+    assert limit.intent.metric.value == "customer_spend"
+    assert limit.intent.period.start == date(2025, 1, 1)
+    assert limit.intent.ranking is None
+
+
+@pytest.mark.parametrize("question", [
+    "Top customers by profit", "Top 0 customers", "Recent sales last year",
+    "Top customers in category Books", "Sales trends by city", "Top customers by orders and spending",
+])
+def test_unsupported_customer_or_trend_scope_stops(question):
+    assert isinstance(start_clarification(question), UnsupportedIntent)
+
+
+def test_customer_order_count_does_not_assume_completion_status():
+    state = start_clarification("Top 8 customers by orders last quarter")
+    assert isinstance(state, PendingClarification)
+    assert [option.value for option in state.question.options] == ["orders_placed", "completed_orders"]
+    retry = apply_reply(state, _reply(state, "Total spending"))
+    assert retry.feedback == "invalid_choice"
+    ready = apply_reply(retry, _reply(retry, "Orders placed"))
+    assert isinstance(ready, ClearIntent)
+    assert ready.intent.metric == Metric.ORDERS_PLACED
+    assert ready.intent.ranking.limit == 8
+    assert ready.intent.period.start == date(2025, 10, 1)
+
+
+def test_explicit_grouping_skips_prompt_and_conflicting_groups_stop():
+    ready = start_clarification("Revenue trends by month last year")
+    assert isinstance(ready, ClearIntent)
+    assert ready.intent.dimension == "month"
+    assert isinstance(start_clarification("Weekly revenue trends by day last year"), UnsupportedIntent)

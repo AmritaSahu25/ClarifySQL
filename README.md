@@ -36,8 +36,14 @@ Remove-Item Env:CLARIFYSQL_DEMO -ErrorAction SilentlyContinue
 Open [Streamlit](http://127.0.0.1:8501) or try the [PowerShell API example](docs/QUERY_API.md#try-the-default-offline-flow) against [FastAPI](http://127.0.0.1:8000/docs). Use Ctrl+C in each terminal to stop.
 
 1. Ask **Revenue by month**. The stock server returns the resolved intent directly.
-2. Ask **Top 3 product ranks last month in category "Home Audio"**. Choose revenue. Check that the category, three ranks with ties and December 2025 remain in the intent. The [reporting clock](docs/BUSINESS_GLOSSARY.md) is fixed at 1 January 2026 in Asia/Kolkata.
-3. Follow [fixture review](docs/STREAMLIT.md#fixture-review) to inspect an unexecuted candidate and a policy rejection. The populated and empty tables are independent synthetic examples. They never answer the submitted question.
+2. Ask **Top 3 product ranks last month in category Electronics**. Choose revenue. Check that the category, three ranks with ties and December 2025 remain in the intent. The [reporting clock](docs/BUSINESS_GLOSSARY.md) is fixed at 1 January 2026 in Asia/Kolkata.
+3. Ask **Top customers**. Choose **Total spending**, **Last year** and **Top 10**. Compare with **Top 10 customers by total spending last year**, which resolves directly.
+4. Ask **Sales trends** to choose a measure, period and grouping. See [multi-step examples](docs/STREAMLIT.md#multi-step-clarification).
+5. Follow [fixture review](docs/STREAMLIT.md#fixture-review) to inspect an unexecuted candidate and a policy rejection. The populated and empty tables are independent synthetic examples. They never answer the submitted question.
+
+## Optional AI interpretation
+
+The [Gemini intent fallback](docs/LLM_INTEGRATION.md#phase-43-intent-extraction) handles unfamiliar wording when explicitly enabled on the local server. The app checks the proposed report, asks for missing choices and shows the interpretation for confirmation. Only the offline integration has been tested. The stock server and public demo keep this feature disabled.
 
 ## What the comparison shows
 
@@ -46,12 +52,22 @@ The [offline benchmark](docs/BENCHMARK.md) pairs the same 100 questions across t
 | Observation | Result |
 |---|---:|
 | Baseline candidates reaching validation | 100/100 |
-| Assisted requests matching the full labeled intent | 80/100 |
-| Ambiguous requests resolved correctly | 40/50 |
+| Assisted requests matching the full labeled intent | 100/100 |
+| Ambiguous requests resolved correctly | 50/50 |
 | Clear requests receiving unnecessary prompts | 0/50 |
 | SQL execution accuracy in either mode | Unmeasured |
 
-Twenty requests fell outside the supported grammar, including "Which products sold best". A policy check can accept a count of orders even when the user asked for revenue. **Generated SQL stays unexecuted.** These results cannot establish an improvement in SQL correctness.
+Phase 4.1 added support for the four patterns behind all 20 earlier misses. These are development examples, so the scores describe regression coverage only. A policy check can accept a count of orders even when the user asked for revenue. **The offline benchmark does not execute generated SQL.** These results cannot establish an improvement in SQL correctness.
+
+## Full Phase 8 evaluation
+
+Across 100 synthetic development questions, Gemini matched 48 expected results directly and 79 with clarification. Forty assignments improved and nine regressed. See the [live results and limitations](docs/BENCHMARK.md#phase-8-live-results).
+
+## SQL validation
+
+The [validator](docs/ARCHITECTURE.md#execution-boundary) accepts all 20 unchanged [reference reports](docs/REFERENCE_QUERIES.md), up from 3. The offline tests check SQL structure, parameter order and physical table names. In a separate [five-question Gemini pilot](docs/BENCHMARK.md#phase-59-live-pilot), baseline matched 2/5 and assisted matched 1/5. Four rankings missed the required column count and one provider request failed. The [version 2 rerun](docs/BENCHMARK.md#phase-511-paired-rerun) matched 2/5 in both modes. Only the order count and revenue matched. In the [2.1 pilot](docs/BENCHMARK.md#phase-513-paired-pilot), baseline matched 4/5 and assisted matched 5/5 on the same five development questions. The difference came from the top-ten product ranking. These results do not estimate full benchmark accuracy. The hosted launcher supports live results on the synthetic database.
+
+For local FastAPI results from the synthetic database, see [local execution mode](docs/QUERY_API.md#local-execution-mode) and [displaying results in Streamlit](docs/STREAMLIT.md#local-query-results).
 
 ## Reproduce offline
 
@@ -67,7 +83,7 @@ Remove-Item Env:CLARIFYSQL_REFERENCE_CASE, Env:CLARIFYSQL_DEMO -ErrorAction Sile
 .\.venv\Scripts\python.exe -B -m scripts.generate_data
 ```
 
-Expect 244 passed, 59 skipped and one deselected for the Phase 9 suite. Compare benchmark counts, since local timings vary. The generator prints counts and a fingerprint for 22,715 synthetic rows. See the [isolated audit](docs/PHASE_2_AUDIT.md#test-sequence) for separate database checks.
+The hosted release offline run passed 462 tests, skipped 160 and deselected one. Compare benchmark counts, since local timings vary. The generator prints counts and a fingerprint for 22,715 synthetic rows. See the [isolated audit](docs/PHASE_2_AUDIT.md#test-sequence) for separate database checks.
 
 ## Explore the implementation
 

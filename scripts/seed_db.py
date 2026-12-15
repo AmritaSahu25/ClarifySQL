@@ -32,7 +32,7 @@ def check_target(conn: psycopg.Connection, target: str, *, reading: bool) -> Non
                OR has_database_privilege(current_database(),'CREATE,TEMP')
         FROM pg_catalog.pg_roles WHERE rolname=current_user
     """).fetchone()
-    require(target in DATABASES and identity == (target, role, role, False),
+    require((target in DATABASES or target == "clarifysql") and identity == (target, role, role, False),
             "Unexpected target or role privileges")
 
 

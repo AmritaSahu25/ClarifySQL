@@ -17,19 +17,27 @@ def main() -> None:
     python = [sys.executable, "-B", "-m"]
     address = "0.0.0.0" if os.getenv("RENDER") == "true" else "127.0.0.1"
     port = str(int(os.getenv("PORT", "8501")))
+    if os.getenv("RENDER") == "true":
+        from dotenv import load_dotenv
+        load_dotenv("/etc/secrets/clarifysql-runtime.env", override=False)
+    hosted = os.getenv("CLARIFYSQL_LIVE_RESULTS") == "1"
     children: list[subprocess.Popen] = []
     try:
-        api = subprocess.Popen(python + [
+        api_args = [
             "uvicorn", "frontend.demo_api:app", "--host", "127.0.0.1",
             "--port", "8001", "--workers", "1", "--no-access-log",
-        ])
+        ]
+        if hosted:
+            api_args = ["scripts.serve_results", "--allow-live-gemini", "--allow-execution", "--render-database"]
+        api = subprocess.Popen(python + api_args)
         children.append(api)
         client = build_opener(ProxyHandler({}))
-        for _ in range(120):
+        readiness = "http://127.0.0.1:8000/openapi.json" if hosted else "http://127.0.0.1:8001/demo/tables/empty"
+        for _ in range(240):
             if api.poll() is not None:
                 raise SystemExit("Demo API stopped during startup")
             try:
-                with client.open("http://127.0.0.1:8001/demo/tables/empty", timeout=1) as response:
+                with client.open(readiness, timeout=1) as response:
                     if response.status == 200:
                         break
             except URLError:
@@ -43,7 +51,7 @@ def main() -> None:
             "--server.address", address, "--server.port", port,
             "--server.headless", "true", "--browser.gatherUsageStats", "false",
             "--server.fileWatcherType", "none", "--client.showErrorDetails", "none",
-        ], env={**os.environ, "CLARIFYSQL_DEMO": "1"}))
+        ], env={**os.environ, "CLARIFYSQL_DEMO": "0" if hosted else "1"}))
         while all(child.poll() is None for child in children):
             time.sleep(1)
         raise SystemExit("Demo process exited")

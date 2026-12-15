@@ -47,8 +47,10 @@ PERIODS = {
 }
 
 
-def cases():
+def cases(*, revised: bool = False):
     for stem, metric, group, limit, ties, reply in STEMS:
+        if revised and '"Home Audio"' in stem:
+            stem = stem.replace("Home Audio", "Books" if reply else "Electronics")
         category = stem.split('"')[1] if '"' in stem else None
         ranking = Ranking(limit=limit, include_cutoff_ties=ties) if group == "product" else None
         for suffix, start in PERIODS.items():
@@ -113,14 +115,14 @@ def summarize(rows: list[dict]) -> dict:
     }
 
 
-def main() -> None:
+def main(*, revised: bool = False) -> None:
     generator = SQLGenerator(OfflineProbe(), provider_name="fixture", model="count-v1")
     modes = ("baseline", "assisted")
     runs = {mode: [] for mode in modes}
     rows = []
     for mode in modes:
         measure(generator, "Orders placed", mode == "assisted", None)
-    for index, (question, expected, reply) in enumerate(cases()):
+    for index, (question, expected, reply) in enumerate(cases(revised=revised)):
         for mode in modes if index % 2 == 0 else reversed(modes):
             runs[mode].append(measure(generator, question, mode == "assisted", reply))
         assisted = runs["assisted"][-1]
@@ -137,8 +139,14 @@ def main() -> None:
                             rejection_counts=[rejected, rejected + outcomes["accepted"]],
                             median_ms=round(median(times), 3),
                             p95_ms=round(times[ceil(len(times) * .95) - 1], 3))
+    if revised:
+        report["benchmark"] = "v2"
     print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--revised", action="store_true")
+    main(revised=parser.parse_args().revised)

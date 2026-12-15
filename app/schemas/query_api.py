@@ -1,4 +1,6 @@
 """Public request and response contracts for the candidate-only query API."""
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -41,6 +43,14 @@ class CandidateResponse(Contract):
     result: SQLGenerationResult
 
 
+class ExecutedResponse(Contract):
+    status: Literal["executed"] = "executed"
+    intent: AnalyticalIntent
+    columns: tuple[str, ...]
+    rows: tuple[tuple[str | bool | int | float | Decimal | datetime | date | None, ...], ...] = Field(repr=False)
+    truncated: bool
+
+
 class RejectedResponse(Contract):
     status: Literal["rejected"] = "rejected"
     intent: AnalyticalIntent
@@ -48,7 +58,7 @@ class RejectedResponse(Contract):
 
 
 QueryResponse = Annotated[
-    PendingResponse | IntentReadyResponse | CandidateResponse | RejectedResponse
+    PendingResponse | IntentReadyResponse | CandidateResponse | ExecutedResponse | RejectedResponse
     | UnresolvedClarification | UnsupportedIntent,
     Field(discriminator="status"),
 ]

@@ -10,9 +10,10 @@ from fastapi.testclient import TestClient
 pytest.importorskip("streamlit")
 from streamlit.testing.v1 import AppTest
 
+from app.llm.models import IntentProposal
 from app.main import app
 from app.llm.exceptions import ProviderError, ProviderFailure
-from app.query_routes import get_candidate_factory, get_query_sessions
+from app.query_routes import get_candidate_factory, get_intent_factory, get_query_sessions
 from app.services.query_sessions import QuerySessions
 from frontend.demo_api import app as demo_app
 
@@ -36,7 +37,7 @@ def ui(monkeypatch):
             host, path = endpoint.split("/", 1)
             assert session.trust_env is False
             assert kwargs.pop("allow_redirects") is False
-            assert kwargs.pop("timeout") == (2, 30)
+            assert kwargs.pop("timeout") == (2, 150)
             return clients[host].request(method, "/" + path, **kwargs)
 
         monkeypatch.setattr(requests.Session, "request", request)
@@ -181,10 +182,10 @@ def test_two_users_during_database_outage(ui, monkeypatch):
 
 
 @pytest.mark.parametrize("question", [
-    "Which products sold best last month", "Rank the top 5 products",
-    "How many orders were completed last year", "Rank products by units sold",
+    "Rank products by weight", "Top 5 products in Mumbai",
+    "How many orders were completed yesterday", "Rank products by units and revenue",
 ])
-def test_unsupported_benchmark_phrasing_does_not_generate(ui, monkeypatch, question):
+def test_unsupported_phrasing_does_not_generate(ui, monkeypatch, question):
     at, _, _ = ui
     factory = Mock(side_effect=AssertionError("Unexpected generation"))
     monkeypatch.setitem(app.dependency_overrides, get_candidate_factory, lambda: factory)
@@ -193,3 +194,123 @@ def test_unsupported_benchmark_phrasing_does_not_generate(ui, monkeypatch, quest
     assert "outside" in at.warning[0].value
     assert not at.code and not at.radio
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize(("question", "metric", "pending"), [
+    ("Which products sold best last month", "units_sold", True),
+    ("Rank the top 5 products", "units_sold", True),
+    ("How many orders were completed last year", "completed_orders", False),
+    ("Rank products by units sold", "units_sold", False),
+    ("Revenue by category", "category_revenue", False),
+])
+def test_extended_language_in_stock_ui(ui, question, metric, pending):
+    at, _, _ = ui
+    at.run()
+    ask(at, question)
+    if pending:
+        assert at.session_state.result.status == "pending"
+        pick_metric(at)
+    assert at.session_state.result.status == "intent_ready"
+    assert at.session_state.result.intent.metric.value == metric
+    assert not at.code and not at.warning
+
+
+def test_customer_dialogue_preserves_choices_across_forms(ui):
+    at, _, _ = ui
+    at.run()
+    ask(at, "Show me the top customers")
+    for label, choice in [("Ranking metric", "Total spending"), ("Reporting period", "Last year"),
+                          ("Number of customers", "Top 10")]:
+        assert at.radio[0].label == label
+        assert at.radio[0].value is None
+        at.radio[0].set_value(choice)
+        button(at, "Submit clarification").click().run()
+        assert not at.exception
+    intent = at.session_state.result.intent
+    assert intent.metric.value == "customer_spend"
+    assert intent.period.start.isoformat() == "2025-01-01"
+    assert intent.ranking.limit == 10
+    assert not at.radio
+
+
+def test_trend_grouping_and_mid_dialogue_reset(ui):
+    at, stock, _ = ui
+    at.run()
+    ask(at, "Revenue trends last year")
+    assert at.radio[0].label == "Group by"
+    at.radio[0].set_value("Weekly")
+    button(at, "Submit clarification").click().run()
+    assert at.session_state.result.intent.dimension == "week"
+    ask(at, "Sales trends")
+    pick_metric(at)
+    session = str(at.session_state.result.session_id)
+    button(at, "Reset session").click().run()
+    assert not at.radio and not at.exception
+    assert stock.post("/queries/reset", json={"session_id": session}).status_code == 404
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_review_ai_interpretation_in_ui(ui, monkeypatch, accept):
+    at, _, _ = ui
+    provider = Mock()
+    provider.extract_intent.return_value = IntentProposal(
+        report="revenue trends", period="last year", grouping=None, limit=None, category=None,
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_intent_factory, lambda: lambda: provider)
+    at.run()
+    ask(at, "How did our turnover change last year?")
+    assert at.radio[0].label == "Group by"
+    at.radio[0].set_value("Monthly")
+    button(at, "Submit clarification").click().run()
+    assert at.radio[0].label == "Confirm interpretation"
+    assert "Group by: Month" in [line.value for line in at.text]
+    at.radio[0].set_value(at.radio[0].options[0 if accept else 1])
+    button(at, "Submit clarification").click().run()
+    assert not at.exception and not at.code
+    if accept:
+        assert at.session_state.result.status == "intent_ready"
+    else:
+        assert "discarded" in at.info[0].value
+    provider.extract_intent.assert_called_once()
+
+
+@pytest.mark.parametrize(("question", "columns", "rows", "truncated", "kind"), [
+    ("Orders placed", ("count",), ((5000,),), False, "scalar"),
+    ("Orders placed", ("count",), (), False, "empty"),
+    ("Revenue by month", ("month", "revenue"), (("2025-12-01", "23.40"),), False, "line"),
+    ("Top products", ("product_id", "product_name", "units"), ((1, "Speaker", 2),), True, "bar"),
+])
+def test_executed_reports(ui, monkeypatch, question, columns, rows, truncated, kind):
+    from app.llm.models import GenerationResponse
+    from app.services.sql_executor import QueryResult
+    from app.services.sql_generator import SQLGenerator
+
+    at, _, _ = ui
+    provider = Mock()
+    provider.generate.return_value = GenerationResponse(status="candidate", sql="SELECT order_id FROM public.orders",
+                                                        interpretation="Fixture", assumptions=[])
+    generator = SQLGenerator(provider, provider_name="mock", model="test")
+    monkeypatch.setitem(app.dependency_overrides, get_candidate_factory, lambda: lambda: generator)
+    evaluator = Mock(return_value=QueryResult(columns, rows, truncated))
+    monkeypatch.setattr(app.state, "candidate_evaluator", evaluator, raising=False)
+    at.run()
+    ask(at, question)
+    if kind == "bar":
+        evaluator.assert_not_called()
+        pick_metric(at)
+    assert at.session_state.result.status == "executed"
+    if kind == "scalar":
+        assert at.metric[0].value == "5000"
+    elif kind == "empty":
+        assert "No rows matched" in at.info[0].value
+    else:
+        assert list(at.dataframe[0].value.columns) == list(columns)
+        import json
+        spec = json.loads(at.get("vega_lite_chart")[0].proto.spec)
+        marks = [layer["mark"] for layer in spec.get("layer", [spec])]
+        assert kind in [mark["type"] if isinstance(mark, dict) else mark for mark in marks]
+    if truncated:
+        assert "first 1 row" in at.warning[0].value
+    button(at, "Reset session").click().run()
+    assert not at.dataframe and not at.metric
+    evaluator.assert_called_once()

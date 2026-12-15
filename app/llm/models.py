@@ -46,6 +46,37 @@ class GenerationResponse(Contract):
         return self
 
 
+class IntentProposal(Contract):
+    """A constrained report description. No SQL, free-form prompts or session state."""
+
+    report: Literal[
+        "top customers", "top customers by total spending", "top customers by orders",
+        "top customers by completed orders", "top customers by orders placed",
+        "top products", "top products by units sold", "top products by revenue",
+        "top products by distinct orders", "sales trends", "revenue trends",
+        "units sold trends", "completed orders trends", "recent sales", "recent revenue",
+        "revenue", "revenue by category", "average order value", "completed orders",
+        "orders placed", "cancelled orders", "repeat customers", "registered customers",
+        "unsupported",
+    ]
+    period: Literal["last month", "last year", "last quarter", "last 30 days"] | None
+    grouping: Literal["daily", "weekly", "monthly"] | None
+    limit: Annotated[int, Field(ge=1, le=999999)] | None
+    category: Annotated[str, StringConstraints(min_length=1, max_length=100)] | None = Field(repr=False)
+
+    @model_validator(mode="after")
+    def check_scope(self) -> Self:
+        if self.limit is not None and not self.report.startswith("top "):
+            raise ValueError("Only rankings can have a limit.")
+        if self.grouping and not self.report.endswith(" trends"):
+            raise ValueError("Time grouping requires a trend.")
+        if self.category and not self.report.startswith("top products"):
+            raise ValueError("Category filters require a product ranking.")
+        if self.period and self.report in ("unsupported", "registered customers", "recent sales", "recent revenue"):
+            raise ValueError("Unexpected period for this report.")
+        return self
+
+
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -53,12 +84,16 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def parse_response(raw: str) -> GenerationResponse:
+def parse_structured[T: Contract](raw: str, schema: type[T]) -> T:
     """Validate one bounded JSON object without leaking untrusted text on failure."""
     if isinstance(raw, str) and len(raw) <= 65536:
         try:
             payload = json.loads(raw, object_pairs_hook=_unique_fields)
-            return GenerationResponse.model_validate(payload)
+            return schema.model_validate(payload)
         except (ValueError, RecursionError):
             pass
     raise ProviderError(ProviderFailure.INVALID_RESPONSE)
+
+
+def parse_response(raw: str) -> GenerationResponse:
+    return parse_structured(raw, GenerationResponse)

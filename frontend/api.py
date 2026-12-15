@@ -20,7 +20,9 @@ ERROR_MESSAGES = {
     404: "This clarification session has ended or expired. Start a new question.",
     409: "This clarification is out of date. Reset the session to start again.",
     422: "FastAPI could not accept the request. Check the question or reset the session.",
-    502: "Candidate generation failed. Start a new question.",
+    502: "Intent extraction or candidate generation failed. Start a new question.",
+    429: "The public demo request limit has been reached. Try again later.",
+    504: "The query timed out. Try a narrower reporting period.",
     503: "The query service is temporarily unavailable.",
 }
 
@@ -32,7 +34,8 @@ class APIError(Exception):
 
 
 class QueryAPI:
-    def __init__(self, *, demo: bool = False) -> None:
+    def __init__(self, *, demo: bool = False, visitor: str | None = None) -> None:
+        self.visitor = visitor
         self.base_url = "http://127.0.0.1:8001" if demo else "http://127.0.0.1:8000"
 
     def _request(
@@ -41,12 +44,21 @@ class QueryAPI:
         try:
             with requests.Session() as session:
                 session.trust_env = False
+                if self.visitor:
+                    session.headers["X-ClarifySQL-Visitor"] = self.visitor
                 response = session.request(
                     method, self.base_url + path, json=payload,
-                    timeout=(2, 30), allow_redirects=False,
+                    timeout=(2, 150), allow_redirects=False,
                 )
         except requests.RequestException:
             raise APIError("Could not confirm the request. Check that local FastAPI is running.") from None
+        if response.status_code == 422:
+            try:
+                detail = response.json()
+            except ValueError:
+                detail = None
+            if detail == {"detail": "result_too_large"}:
+                raise APIError("The result exceeded the size limit. Narrow your question.", 422)
         if response.status_code != expected:
             raise APIError(
                 ERROR_MESSAGES.get(response.status_code, "FastAPI returned an unexpected response."),

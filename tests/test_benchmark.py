@@ -14,9 +14,13 @@ def test_paired_benchmark(capsys, monkeypatch):
     main()
     report = json.loads(capsys.readouterr().out)
     assert report["baseline"]["outcomes"] == {"accepted": 100}
-    assert report["assisted"]["outcomes"] == {"accepted": 80, "unsupported": 20}
-    assert report["clarification"]["resolution"] == [40, 50, 0.8]
-    assert len(report["misses"]) == 20
+    assert report["assisted"]["outcomes"] == {"accepted": 100}
+    assert report["clarification"]["resolution"] == [50, 50, 1.0]
+    assert report["clarification"]["intent_match"] == [100, 100, 1.0]
+    assert report["clarification"]["unnecessary"] == [0, 50, 0.0]
+    assert report["misses"] == []
+    assert report["baseline"]["execution_accuracy"] is None
+    assert report["assisted"]["execution_accuracy"] is None
 
 
 def test_score_denominators():

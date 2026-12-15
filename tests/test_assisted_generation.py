@@ -35,7 +35,7 @@ def test_clear_intent_generates_once(generation, status, sql):
     assert result.response == provider.generate.return_value
     assert result.metadata.model_dump() == {
         "provider": "mock", "model": "test", "schema_version": "1.0",
-        "prompt_version": "assisted-1.0", "execution_status": "not_executed",
+        "prompt_version": "assisted-2.1", "execution_status": "not_executed",
     }
     (request,) = provider.generate.call_args.args
     provider.generate.assert_called_once()

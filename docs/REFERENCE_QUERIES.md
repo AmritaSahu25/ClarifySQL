@@ -63,4 +63,6 @@ try {
 }
 ```
 
+Each run includes one catalogue check, 20 full comparisons, 20 restricted executor comparisons, 80 evaluator comparisons and a result budget check. Phase 5.8 passed 122 checks each on empty and seeded PostgreSQL 19. Each metadata variant ran at both limits. Q13 through Q15 returned all 180 rows at the benchmark limit and truncated at 100 by default. Q11 has 438 rows and correctly signalled truncation at both limits. Phase 5.5 passed all 82 checks on each of the empty and seeded states. The evaluator tests wrap each reviewed query in both baseline and assisted metadata. The restricted checks compare up to 100 ordered rows and the truncation flag. The budget test lowers the cap to two bytes for Q04. Phase 5.3 passed 42 checks on each of the empty and seeded PostgreSQL 19 states. The original executor audit exercised live lock and statement timeouts. The later server-side cursor tests simulated timeout failures.
+
 Close the private test process after use. The reports are static reviewed SQL. These tests do not provide a runtime executor for generated SQL.

@@ -1,4 +1,4 @@
-"""Synchronous Gemini Developer API adapter for validated SQL candidates."""
+"""Synchronous Gemini Developer API adapter for structured intent and SQL responses."""
 from time import sleep
 
 import httpx2
@@ -7,7 +7,7 @@ from google.genai import errors, types
 
 from app.core.config import LLMSettings
 from app.llm.exceptions import ProviderError, ProviderFailure as Failure
-from app.llm.models import GenerationRequest, GenerationResponse, parse_response
+from app.llm.models import Contract, GenerationRequest, GenerationResponse, IntentProposal, parse_structured
 
 
 def _api_failure(exc: errors.APIError) -> Failure:
@@ -31,7 +31,7 @@ def _api_failure(exc: errors.APIError) -> Failure:
     return Failure.UNKNOWN
 
 
-def _decode(reply: types.GenerateContentResponse) -> GenerationResponse:
+def _decode(reply: types.GenerateContentResponse) -> str:
     feedback = reply.prompt_feedback
     if feedback and feedback.block_reason not in (None, "BLOCKED_REASON_UNSPECIFIED"):
         raise ProviderError(Failure.BLOCKED)
@@ -47,7 +47,7 @@ def _decode(reply: types.GenerateContentResponse) -> GenerationResponse:
     parts = [p for p in candidate.content.parts or [] if not p.thought]
     if not parts or any(p.text is None for p in parts):
         raise ProviderError(Failure.INVALID_RESPONSE)
-    return parse_response("".join(p.text for p in parts))
+    return "".join(p.text for p in parts)
 
 
 class GeminiProvider:
@@ -55,6 +55,12 @@ class GeminiProvider:
         self._settings = settings
 
     def generate(self, request: GenerationRequest) -> GenerationResponse:
+        return self._request(request, GenerationResponse)
+
+    def extract_intent(self, request: GenerationRequest) -> IntentProposal:
+        return self._request(request, IntentProposal)
+
+    def _request[T: Contract](self, request: GenerationRequest, schema: type[T]) -> T:
         settings = self._settings
         options = types.HttpOptions(
             base_url="https://generativelanguage.googleapis.com",
@@ -64,7 +70,7 @@ class GeminiProvider:
         config = types.GenerateContentConfig(
             system_instruction=request.system_instruction,
             response_mime_type="application/json",
-            response_json_schema=GenerationResponse.model_json_schema(),
+            response_json_schema=schema.model_json_schema(),
             max_output_tokens=settings.llm_max_output_tokens,
             candidate_count=1,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
@@ -78,7 +84,7 @@ class GeminiProvider:
                     reply = client.models.generate_content(
                         model=settings.gemini_model, contents=request.question, config=config,
                     )
-                    return _decode(reply)
+                    return parse_structured(_decode(reply), schema)
             except ProviderError:
                 raise
             except errors.APIError as exc:

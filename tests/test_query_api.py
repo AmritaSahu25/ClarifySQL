@@ -7,9 +7,9 @@ from fastapi.testclient import TestClient
 
 from app.db import schema_extractor
 from app.llm.exceptions import ProviderError, ProviderFailure
-from app.llm.models import GenerationResponse
+from app.llm.models import GenerationResponse, IntentProposal
 from app.main import app
-from app.query_routes import get_candidate_factory, get_query_sessions
+from app.query_routes import get_candidate_factory, get_intent_factory, get_query_sessions
 from app.services.query_sessions import QuerySessions
 from app.services.sql_generator import SQLGenerator
 
@@ -172,3 +172,152 @@ def test_openapi_lists_typed_routes(api):
     assert {"/queries", "/queries/clarifications", "/queries/reset"} <= paths.keys()
     model = paths["/queries"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
     assert model["discriminator"]["propertyName"] == "status"
+
+
+def test_multi_field_session_generates_only_after_last_answer(api):
+    client, _, factory, provider = api
+    mock_candidate(provider, "SELECT COUNT(*) FROM public.orders")
+    data = start(client, "Top customers")
+    assert data["status"] == "pending"
+    session = data["session_id"]
+    for answer in ("Total spending", "Last year", "Top 10"):
+        assert data["session_id"] == session
+        factory.assert_not_called()
+        payload = reply_payload(data, answer)
+        data = client.post("/queries/clarifications", json=payload).json()
+        duplicate = client.post("/queries/clarifications", json=payload)
+        assert duplicate.status_code == (409 if data["status"] == "pending" else 404)
+    assert data["status"] == "candidate"
+    provider.generate.assert_called_once()
+    assert data["intent"]["metric"] == "customer_spend"
+    assert data["intent"]["period"]["start"] == "2025-01-01"
+    assert data["intent"]["ranking"]["limit"] == 10
+    assert data["result"]["metadata"]["execution_status"] == "not_executed"
+
+
+def test_next_field_keeps_original_expiration(api):
+    client, now, factory, _ = api
+    first = start(client, "Top customers")
+    now[0] = 9.0
+    period = client.post("/queries/clarifications", json=reply_payload(first, "completed_orders")).json()
+    assert period["clarification"]["assessment"]["ambiguity"]["field"] == "period"
+    now[0] = 10.0
+    assert client.post("/queries/clarifications", json=reply_payload(period, "Last year")).status_code == 404
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("answer", ["confirm", "decline"])
+def test_ai_proposal_requires_review_before_generation(api, monkeypatch, answer):
+    client, _, factory, provider = api
+    question = "What was our turnover last month?"
+    assert start(client, question)["status"] == "unsupported"
+    extractor = Mock()
+    extractor.extract_intent.return_value = IntentProposal(
+        report="revenue", period="last month", grouping=None, limit=None, category=None,
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_intent_factory, lambda: lambda: extractor)
+    mock_candidate(provider, "SELECT COUNT(*) FROM public.orders")
+    pending = start(client, question)
+    assert pending["clarification"]["assessment"]["ambiguity"]["field"] == "confirmation"
+    previous = reply_payload(pending, "wrong")
+    retry = client.post("/queries/clarifications", json=previous).json()
+    assert client.post("/queries/clarifications", json=previous).status_code == 409
+    factory.assert_not_called()
+    payload = reply_payload(retry, answer)
+    result = client.post("/queries/clarifications", json=payload).json()
+    assert client.post("/queries/clarifications", json=payload).status_code == 404
+    extractor.extract_intent.assert_called_once()
+    if answer == "decline":
+        assert result["status"] == "unresolved" and result["reason"] == "declined"
+        factory.assert_not_called()
+    else:
+        assert result["status"] == "candidate"
+        provider.generate.assert_called_once()
+        assert question not in provider.generate.call_args.args[0].question
+        assert result["result"]["metadata"]["execution_status"] == "not_executed"
+
+
+@pytest.mark.parametrize(("failure", "expected"), [
+    (ProviderError(ProviderFailure.TIMEOUT), 502), (OSError("private-canary"), 503),
+])
+def test_intent_failure_never_reaches_generation(api, monkeypatch, failure, expected):
+    client, _, factory, _ = api
+    monkeypatch.setitem(app.dependency_overrides, get_intent_factory, lambda: Mock(side_effect=failure))
+    response = client.post("/queries", json={"question": "Which items performed exceptionally?"})
+    assert response.status_code == expected
+    assert "private-canary" not in response.text
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("dialogue", [False, True])
+def test_local_execution_response(api, monkeypatch, dialogue):
+    from decimal import Decimal
+    from datetime import date
+    from app.services.sql_executor import QueryResult
+
+    client, _, _, provider = api
+    mock_candidate(provider, "SELECT total_amount FROM public.orders")
+    run = Mock(return_value=QueryResult(("month", "amount"), ((date(2025, 12, 1), Decimal("3.40")),), True))
+    monkeypatch.setattr(app.state, "candidate_evaluator", run, raising=False)
+    if dialogue:
+        pending = start(client, "Best-selling products")
+        run.assert_not_called()
+        response = client.post("/queries/clarifications", json=reply_payload(pending, "Units sold"))
+    else:
+        response = client.post("/queries", json={"question": "Orders placed"})
+    data = response.json()
+    assert data["status"] == "executed"
+    assert data["rows"] == [["2025-12-01", "3.40"]]
+    assert data["columns"] == ["month", "amount"] and data["truncated"]
+    run.assert_called_once()
+
+
+def test_local_execution_revalidates_before_connection(api, monkeypatch):
+    from functools import partial
+    from app.services.sql_executor import evaluate_candidate
+
+    client, _, _, provider = api
+    mock_candidate(provider, "SELECT * FROM public.orders")
+    monkeypatch.setattr(app.state, "candidate_evaluator", partial(evaluate_candidate, port=54321, password="fixture"),
+                        raising=False)
+    assert start(client, "Orders placed")["status"] == "rejected"
+
+
+@pytest.mark.parametrize(("reason", "code"), [("timeout", 504), ("result_too_large", 422),
+                                               ("unsafe_connection", 503), ("database_error", 503)])
+def test_execution_errors(api, monkeypatch, reason, code):
+    from app.services.sql_executor import ExecutionFailure, SQLExecutionError
+
+    client, _, _, provider = api
+    mock_candidate(provider, "SELECT order_id FROM public.orders")
+    run = Mock(side_effect=SQLExecutionError(ExecutionFailure(reason)))
+    monkeypatch.setattr(app.state, "candidate_evaluator", run, raising=False)
+    response = client.post("/queries", json={"question": "Orders placed"})
+    assert response.status_code == code and response.json() == {"detail": reason}
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_results_launcher_checks_snapshot(monkeypatch, valid):
+    from unittest.mock import MagicMock
+    from scripts import serve_results as server
+
+    monkeypatch.setenv("CLARIFYSQL_TEST_PORT", "54321")
+    monkeypatch.setenv("CLARIFYSQL_TEST_APP_PASSWORD", "fixture")
+    connect = MagicMock()
+    monkeypatch.setattr(server.psycopg, "connect", connect)
+    monkeypatch.setattr(server, "check_target", Mock())
+    monkeypatch.setattr(server, "verify", Mock(return_value=server.SNAPSHOT if valid else "different"))
+    monkeypatch.setattr(server, "get_llm_settings", Mock())
+    launch = Mock()
+    monkeypatch.setattr(server.uvicorn, "run", launch)
+    args = ["--allow-live-gemini", "--allow-execution"]
+    if valid:
+        server.main(args)
+        local_app = launch.call_args.args[0]
+        assert local_app is not app
+        assert launch.call_args.kwargs["host"] == "127.0.0.1"
+        assert local_app.state.candidate_evaluator.func is server.evaluate_candidate
+    else:
+        with pytest.raises(SystemExit, match="verification failed"):
+            server.main(args)
+        launch.assert_not_called()

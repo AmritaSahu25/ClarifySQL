@@ -13,12 +13,14 @@ from app.llm.exceptions import ProviderError
 from app.schemas.clarification import ClarificationReply, PendingClarification, UnresolvedClarification
 from app.schemas.intent import ClearIntent, UnsupportedIntent
 from app.schemas.query_api import (
-    CandidateResponse, IntentReadyResponse, PendingResponse, QueryRequest, QueryResponse,
+    CandidateResponse, ExecutedResponse, IntentReadyResponse, PendingResponse, QueryRequest, QueryResponse,
     RejectedResponse, ReplyRequest, SessionRequest,
 )
 from app.schemas.sql_generation import SQLGenerationResult
 from app.services.clarification import start_clarification
+from app.services.intent_fallback import IntentFactory
 from app.services.query_sessions import QuerySessions, SessionCapacityError, SessionUnavailable, StaleReply
+from app.services.sql_executor import ExecutionFailure, QueryResult, SQLExecutionError
 from app.services.sql_generator import SQLGenerator
 from app.services.sql_validation import RejectionReason, SQLValidationError, validate_sql
 
@@ -51,13 +53,30 @@ def get_candidate_factory(request: Request) -> GeneratorFactory | None:
     return request.app.state.candidate_factory
 
 
+def get_intent_factory(request: Request) -> IntentFactory | None:
+    """Only server-side configuration can enable AI interpretation."""
+    return getattr(request.app.state, "intent_factory", None)
+
+
+IntentDependency = Annotated[IntentFactory | None, Depends(get_intent_factory)]
 Sessions = Annotated[QuerySessions, Depends(get_query_sessions)]
 CandidateFactory = Annotated[GeneratorFactory | None, Depends(get_candidate_factory)]
+
+
+Evaluator = Callable[[SQLGenerationResult], QueryResult | None]
+
+
+def get_evaluator(request: Request) -> Evaluator | None:
+    return getattr(request.app.state, "candidate_evaluator", None)
+
+
+ExecutionDependency = Annotated[Evaluator | None, Depends(get_evaluator)]
 
 
 def _finish(
     state: ClearIntent | UnresolvedClarification | UnsupportedIntent,
     factory: GeneratorFactory | None,
+    evaluator: Evaluator | None,
 ) -> QueryResponse:
     if not isinstance(state, ClearIntent):
         return state
@@ -75,7 +94,17 @@ def _finish(
 
     if result.response.sql is not None:
         try:
-            validate_sql(result.response.sql)
+            if evaluator is None:
+                validate_sql(result.response.sql)
+            else:
+                table = evaluator(result)
+                if table is None:
+                    raise HTTPException(503, "Query execution unavailable.")
+                return ExecutedResponse(intent=state.intent, columns=table.columns,
+                                        rows=table.rows, truncated=table.truncated)
+        except SQLExecutionError as exc:
+            code = {ExecutionFailure.TIMEOUT: 504, ExecutionFailure.RESULT_TOO_LARGE: 422}.get(exc.reason, 503)
+            raise HTTPException(code, exc.reason.value) from None
         except SQLValidationError as exc:
             if exc.reason is RejectionReason.POLICY_UNAVAILABLE:
                 raise HTTPException(503, "SQL validation unavailable.") from None
@@ -85,19 +114,26 @@ def _finish(
 
 
 @router.post("", response_model=QueryResponse)
-def start_query(payload: QueryRequest, sessions: Sessions, factory: CandidateFactory) -> QueryResponse:
-    state = start_clarification(payload.question)
+def start_query(
+    payload: QueryRequest, sessions: Sessions, factory: CandidateFactory, intent_factory: IntentDependency, evaluator: ExecutionDependency,
+) -> QueryResponse:
+    try:
+        state = start_clarification(payload.question, intent_factory=intent_factory)
+    except ProviderError:
+        raise HTTPException(502, "Intent extraction failed.") from None
+    except (LLMConfigurationError, ValidationError, OSError):
+        raise HTTPException(503, "Intent extraction unavailable.") from None
     if isinstance(state, PendingClarification):
         try:
             session_id = sessions.open(state)
         except SessionCapacityError:
             raise HTTPException(503, "Clarification capacity reached.") from None
         return PendingResponse(session_id=session_id, clarification=state)
-    return _finish(state, factory)
+    return _finish(state, factory, evaluator)
 
 
 @router.post("/clarifications", response_model=QueryResponse)
-def reply_to_query(payload: ReplyRequest, sessions: Sessions, factory: CandidateFactory) -> QueryResponse:
+def reply_to_query(payload: ReplyRequest, sessions: Sessions, factory: CandidateFactory, evaluator: ExecutionDependency) -> QueryResponse:
     try:
         state = sessions.reply(payload.session_id, ClarificationReply(
             question_id=payload.question_id, answer=payload.answer,
@@ -108,7 +144,7 @@ def reply_to_query(payload: ReplyRequest, sessions: Sessions, factory: Candidate
         raise HTTPException(409, "Clarification question is no longer current.") from None
     if isinstance(state, PendingClarification):
         return PendingResponse(session_id=payload.session_id, clarification=state)
-    return _finish(state, factory)
+    return _finish(state, factory, evaluator)
 
 
 @router.post("/reset", status_code=204, response_class=Response)

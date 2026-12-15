@@ -17,6 +17,7 @@ app = FastAPI(
 
 app.state.query_sessions = QuerySessions()
 app.state.candidate_factory = None
+app.state.intent_factory = None
 app.include_router(query_router)
 
 

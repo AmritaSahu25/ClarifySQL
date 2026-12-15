@@ -5,13 +5,13 @@ from uuid import UUID
 from pydantic import Field
 
 from app.llm.models import Contract
-from app.schemas.intent import AmbiguousIntent, AnalyticalIntent, ClearIntent, Metric, UnsupportedIntent
+from app.schemas.intent import AmbiguousIntent, AnalyticalIntent, ClearIntent, UnsupportedIntent
 
-MAX_CLARIFICATION_TURNS = 3
+MAX_CLARIFICATION_TURNS = 3  # Attempts for the current field, including the initial prompt.
 
 
 class ClarificationOption(Contract):
-    value: Metric
+    value: str = Field(min_length=1)
     label: str
 
 
@@ -36,7 +36,7 @@ class PendingClarification(Contract):
 
 class UnresolvedClarification(Contract):
     status: Literal["unresolved"] = "unresolved"
-    reason: Literal["turn_limit"] = "turn_limit"
+    reason: Literal["turn_limit", "declined"] = "turn_limit"
     intent: AnalyticalIntent
 
 

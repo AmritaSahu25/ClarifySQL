@@ -7,6 +7,11 @@ import os
 import psycopg
 import pytest
 
+from app.llm.models import GenerationResponse
+from app.schemas.sql_generation import GenerationMetadata, SQLGenerationResult
+from app.services import sql_executor
+from app.services.prompt_builder import ASSISTED_PROMPT_VERSION, PROMPT_VERSION
+from app.services.schema_context import SCHEMA_VERSION
 from scripts.generate_data import IST, generate
 from scripts.init_db import ROOT
 from scripts.seed_db import check_target, verify
@@ -122,16 +127,64 @@ def expected(keys: dict) -> dict:
 def reports():
     if os.getenv("CLARIFYSQL_REFERENCE_CASE") not in ("empty", "worked", "snapshot"):
         pytest.skip("Requires the isolated reference query test stage")
-    with psycopg.connect(
-        host="127.0.0.1", port=int(os.environ["CLARIFYSQL_TEST_PORT"]),
-        user="clarifysql_app", dbname="clarifysql_test", connect_timeout=5,
-        password=os.environ["CLARIFYSQL_TEST_APP_PASSWORD"],
-    ) as db:
+    with isolated_reader() as db:
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         db.execute("SET LOCAL statement_timeout = '5s'")
         db.execute("SET LOCAL TIME ZONE 'UTC'")
         check_target(db, "clarifysql_test", reading=True)
         yield db
+
+
+def isolated_reader():
+    return psycopg.connect(
+        host="127.0.0.1", port=int(os.environ["CLARIFYSQL_TEST_PORT"]),
+        user="clarifysql_app", dbname="clarifysql_test", connect_timeout=5,
+        password=os.environ["CLARIFYSQL_TEST_APP_PASSWORD"],
+    )
+
+
+@pytest.mark.parametrize("number", range(1, 21), ids=FILES)
+def test_restricted_report(number, answers, monkeypatch):
+    monkeypatch.setattr(sql_executor, "get_connection", isolated_reader)
+    result = sql_executor.execute_reviewed_query(query(number))
+    expected_rows = answers.get(number, [])
+    assert result.rows == tuple(expected_rows[:100])
+    assert result.truncated == (len(expected_rows) > 100)
+
+
+@pytest.mark.parametrize(("benchmark", "limit"), [(False, 100), (True, 200)])
+@pytest.mark.parametrize("version", [PROMPT_VERSION, ASSISTED_PROMPT_VERSION])
+@pytest.mark.parametrize("number", range(1, 21), ids=FILES)
+def test_evaluator_with_reviewed_sql(number, version, answers, benchmark, limit):
+    """Exercise both metadata variants with the same fixed SQL, without a model."""
+    fixture = SQLGenerationResult(
+        response=GenerationResponse(
+            status="candidate", sql=query(number), interpretation=FILES[number - 1], assumptions=[],
+        ),
+        metadata=GenerationMetadata(
+            provider="fixture", model="reviewed", schema_version=SCHEMA_VERSION, prompt_version=version,
+        ),
+    )
+    result = sql_executor.evaluate_candidate(
+        fixture, port=int(os.environ["CLARIFYSQL_TEST_PORT"]),
+        password=os.environ["CLARIFYSQL_TEST_APP_PASSWORD"], benchmark=benchmark,
+    )
+    expected_rows = answers.get(number, [])
+    if os.environ["CLARIFYSQL_REFERENCE_CASE"] == "snapshot":
+        if number == 11:
+            assert len(expected_rows) == 438
+        if number in (13, 14, 15):
+            assert len(expected_rows) == 180
+    assert result is not None
+    assert result.rows == tuple(expected_rows[:limit])
+    assert result.truncated == (len(expected_rows) > limit)
+
+
+def test_restricted_byte_budget(reports, monkeypatch):
+    monkeypatch.setattr(sql_executor, "get_connection", isolated_reader)
+    monkeypatch.setattr(sql_executor, "MAX_RESULT_BYTES", 2)
+    with pytest.raises(sql_executor.SQLExecutionError, match="^result_too_large$"):
+        sql_executor.execute_reviewed_query(query(4))
 
 
 @pytest.fixture(scope="module")

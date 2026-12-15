@@ -1,12 +1,12 @@
 # Gemini configuration and provider contracts
 
-Phase 3 complete · Baseline generation · 14 December 2026
+Baseline SQL generation and optional intent extraction
 
 The existing [settings module](../app/core/config.py) now defines two independent loaders. The health API, database scripts and offline tests continue to work without Gemini credentials. The provider interface and adapter are described below.
 
 ## Configuration boundary
 
-Use get_settings() for application and database configuration. Only a future Gemini adapter should call get_llm_settings() when Gemini is explicitly requested. The latter reads process variables and the optional project-root .env.gemini file. Process variables take precedence. Neither loader reads the other loader's file. Keep the Gemini block commented in .env because the database settings reject unexpected fields.
+Use get_settings() for application and database configuration. The provider factories load get_llm_settings() only when requested. The latter reads process variables and the optional project-root .env.gemini file. Process variables take precedence. Neither loader reads the other loader's file. Keep the Gemini block commented in .env because the database settings reject unexpected fields.
 
 No key is required for this milestone. When a live integration is separately approved, supply secrets privately through process variables or a local .env.gemini file. The [public template](../.env.example) includes a commented block. Copy only that block's six assignments into the private file and remove their comment markers. Never paste real keys into chat, source, test fixtures or logs. Git ignores .env.gemini. The file is plaintext, so restrict local access. An ignored file is not encrypted.
 
@@ -19,7 +19,7 @@ No key is required for this milestone. When a live integration is separately app
 | LLM_MAX_RETRIES | 2 | 0–3 retries |
 | LLM_MAX_OUTPUT_TOKENS | 2048 | 1–8192 tokens |
 
-The bounds are application choices. A future adapter must apply these settings and account for SDK retry behavior. A syntactically valid model or key has no guarantee of service access. Check the [Google model page](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite) and [pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite) before any approved live check. No automatic fallback or billing change is configured.
+The bounds are application choices. The Gemini adapter applies these settings and controls retries. A syntactically valid model or key has no guarantee of service access. Check the [Google model page](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite) and [pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite) before any approved live check. No automatic fallback or billing change is configured.
 
 The immutable settings object wraps the key in SecretStr and excludes it from repr and Pydantic dumps. Use the loader's LLMConfigurationError at the application boundary. Do not log exception inputs, settings internals or the unwrapped key. The loader intentionally reports a generic failure to avoid disclosing private values.
 
@@ -72,3 +72,20 @@ Run tests/test_gemini_provider.py to verify factory loading, SDK request formatt
 The [generation service](../app/services/sql_generator.py) accepts a provider and its configured identity. Its generate method takes a question and optional schema source, then returns the validated response and application-owned metadata. The CLI defaults to snapshot context. Explicit live schema mode uses the read-only catalog extractor.
 
 Inspect usage offline with `python -m scripts.generate_sql --help`. A real generation invocation requires --question and --allow-live-gemini. Success returns JSON and exit code 0 for both candidate and unsupported answers. Provider and configuration failures return exit code 1. The mocked CLI tests exercise the service with synthetic questions. See the [final audit](PHASE_3_AUDIT.md) for the five live smoke results and SQL review.
+
+
+## Phase 4.3 intent extraction
+
+The [local intent server](../scripts/serve_intent.py) is separate from the stock and Render launchers. The stock app and hosted fixture API never enable the fallback automatically, even when a key is present. The local runner requires `--allow-live-gemini` and separate authorization before sending synthetic questions. It binds to 127.0.0.1 port 8000. It leaves SQL generation disabled. Review the interface and test the integration without credentials or external requests.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m scripts.serve_intent --help
+.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -q tests/test_intent_fallback.py tests/test_query_api.py tests/test_streamlit_frontend.py
+```
+
+1. The local analyzer handles known wording and opens its own prompts. It stops on unavailable data. Only an outside-policy question can trigger the optional provider. Additional checks block blank input and common unsupported cost and profit requests.
+2. The [adapter](../app/llm/gemini.py) sends the original question separately from the [intent instructions](../app/prompts/intent_v1.txt) and the response schema. There are no database rows, session IDs, prior messages or table metadata in the intent prompt. A model request can incur retries under the configured settings. Use synthetic text only.
+3. The [fallback](../app/services/intent_fallback.py) accepts an approved report phrase, period, grouping, numeric limit and catalog category. Unexpected fields, including SQL, fail validation. The server checks explicit numbers, supported relative periods, known categories and grouping words before asking the existing rules to interpret a normalized request. These checks cannot detect every omitted condition or misinterpreted business term.
+4. A proposed report enters the same session flow as other questions. Missing information comes first. A final confirmation lets the user review the full interpretation or discard it. Subsequent replies do not invoke the extractor again.
+
+The [offline SDK test](../tests/test_intent_fallback.py) simulates "Who are my most valuable customers?" as a customer ranking. It verifies the metric, period, limit and confirmation sequence against a scripted reply. The real model's interpretation and acceptance of this schema still require a separately approved live evaluation.

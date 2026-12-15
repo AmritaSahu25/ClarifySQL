@@ -43,9 +43,23 @@ Completed offline. See the [dialogue tests](../tests/test_clarification.py).
 - **Deliverables** Intent model, ambiguity detector, targeted prompts, answer merger and dialogue tests.
 - **Acceptance** Clear examples proceed directly. Ambiguous examples request missing information and preserve previous answers. Unresolved examples stop safely. Generated SQL remains unexecuted.
 
+### Phase 4.1 language expansion
+
+Verified offline with [additional intent tests](../tests/test_intent_analyzer.py) and [the original paired cases](BENCHMARK.md). Supports more ranking and count phrasings, category grouping, average order value, cancellations and repeat customers. See Phase 4.2 for multi-field clarification.
+
+### Phase 4.2 multi-field clarification
+
+Verified locally through the [dialogue](../tests/test_clarification.py), [API](../tests/test_query_api.py) and [Streamlit](../tests/test_streamlit_frontend.py). Customer rankings and sales trends preserve choices across prompts and skip supplied details. [Examples](STREAMLIT.md#multi-step-clarification) cover scope and limitations.
+
+### Phase 4.3 AI-assisted intent extraction
+
+Verified [the optional fallback](LLM_INTEGRATION.md#phase-43-intent-extraction) offline with the SDK using an in-memory transport. Known questions stay local. Model proposals require confirmation. Live interpretation quality remains unmeasured.
+
 ## Phase 5 — SQL validation and security hardening
 
-Completed for the reviewed SQL subset using hand-written fixtures. See the [validation tests](../tests/test_sql_validation.py).
+Phase 5 closed for isolated evaluation after [Phase 5.13](BENCHMARK.md#phase-513-paired-pilot). The public API remains limited to candidate inspection. Further accuracy studies belong to evaluation.
+
+Phase 5.1 verified all 20 reference reports against the expanded policy offline. Phase 5.2 added bounded fetching and a result budget. Phase 5.3 verified the restricted executor on empty and seeded PostgreSQL 19 databases with reviewed fixtures. Phase 5.4 connected both candidate formats to the internal evaluator in offline tests. Phase 5.5 verified both metadata variants with reviewed SQL on isolated PostgreSQL 19. See the [validation tests](../tests/test_sql_validation.py).
 
 - **Objective** Establish the safety boundary for both generation paths.
 - **Dependencies** Phase 2 grants and Phase 3–4 candidate formats.
@@ -54,7 +68,7 @@ Completed for the reviewed SQL subset using hand-written fixtures. See the [vali
 
 ## Phase 6 — Session management and FastAPI
 
-Completed for candidate inspection. See the [query API guide](QUERY_API.md).
+FastAPI supports candidate inspection and opt-in restricted execution on the verified local synthetic snapshot. The direct and clarification routes share a typed table response. See the [query API guide](QUERY_API.md#local-execution-mode).
 
 - **Objective** Expose multi-turn querying through the existing API.
 - **Dependencies** Phases 4–5 and an agreed session lifecycle.
@@ -63,7 +77,7 @@ Completed for candidate inspection. See the [query API guide](QUERY_API.md).
 
 ## Phase 7 — Streamlit frontend development
 
-Completed locally with [synthetic table fixtures](STREAMLIT.md).
+The local frontend displays Phase 6 execution results, scalar metrics, tables and charts. In-process UI tests cover direct answers, clarification, empty results and truncation. See [local query results](STREAMLIT.md#local-query-results).
 
 - **Objective** Make the entire workflow usable interactively.
 - **Dependencies** Phase 6 API contracts.
@@ -72,7 +86,7 @@ Completed locally with [synthetic table fixtures](STREAMLIT.md).
 
 ## Phase 8 — Benchmarking and performance evaluation
 
-[Offline comparison](BENCHMARK.md) complete. Execution accuracy remains unmeasured.
+[Offline comparison](BENCHMARK.md) and [Phase 5.6 scoring](BENCHMARK.md#phase-56-offline-scoring) implemented. [Phase 5.7](BENCHMARK.md#phase-57-revised-benchmark) verified both answer sets offline. Phase 5.8 verified both evaluator limits on PostgreSQL 19. [Phase 5.9](BENCHMARK.md#phase-59-live-pilot) measured five pairs. [Phase 5.10](BENCHMARK.md#phase-510-offline-prompt-revision) aligned both prompt layouts offline. [Phase 5.11](BENCHMARK.md#phase-511-paired-rerun) repeated the five pairs with both modes matching 2/5. [Phase 5.12](BENCHMARK.md#phase-512-offline-compatibility) verified bounded CTE and null checks offline and revised sales ranking guidance. The [full Phase 8 paired evaluation](BENCHMARK.md#phase-8-live-results) matched 48/100 baseline and 79/100 assisted.
 
 - **Objective** Measure the benefit and cost of clarification.
 - **Dependencies** Stable generation paths, safe executor, frozen dataset and reviewed reference answers.
